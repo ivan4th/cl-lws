@@ -99,6 +99,7 @@
 
 (constant (+csmb-unit-no-verify-write+ "CSMB_UNIT_NO_VERIFY_WRITE"))
 (constant (+csmb-unit-fc1516-only+ "CSMB_UNIT_FC1516_ONLY"))
+(constant (+csmb-unit-bad-write-reply-length+ "CSMB_UNIT_BAD_WRITE_REPLY_LENGTH"))
 (constant (+csmb-span-always+ "CSMB_SPAN_ALWAYS"))
 (constant (+csmb-max-read-flags+ "CSMB_MAX_READ_FLAGS"))
 (constant (+csmb-max-read-words+ "CSMB_MAX_READ_WORDS"))

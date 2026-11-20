@@ -640,10 +640,91 @@ static void test_decode_request_validation(void)
     TCHECK(csmb_decode_request(pdu, 4, &req) < 0);
 }
 
+/* A unit whose FC16 reply says length 17 (0x0011) where 6 is right: an
+ * armed parser sizes the reply by its function code.  The frames are the
+ * ones a scanning magnet power supply sent on the wire. */
+static const uint8_t bad_write_reply[] = {
+    0x03, 0x66, 0x00, 0x00, 0x00, 0x11, 0x64, 0x10, 0x00, 0x04, 0x00, 0x01
+};
+
+static void test_mbap_bad_write_reply_length(void)
+{
+    csmb_mbap_parser p;
+    const uint8_t *in;
+    size_t n, i;
+    static const uint8_t exc[] = {
+        0x03, 0x67, 0x00, 0x00, 0x00, 0x11, 0x64, 0x90, 0x02
+    };
+    /* a read reply with another transaction id, as this unit sends to
+     * every connected client: FC3, 2 registers */
+    static const uint8_t other[] = {
+        0x7a, 0x01, 0x00, 0x00, 0x00, 0x07, 0x64, 0x03, 0x04,
+        0x00, 0x14, 0x00, 0x64
+    };
+
+    /* the reply, a byte at a time: one frame of 5 PDU bytes, nothing left */
+    csmb_mbap_parser_init(&p);
+    csmb_mbap_parser_expect_write_reply(&p, 0x0366, 0x64);
+    for (i = 0; i < sizeof bad_write_reply; i++) {
+        in = bad_write_reply + i;
+        n = 1;
+        TCHECK_EQ(csmb_mbap_parser_feed(&p, &in, &n),
+                  i + 1 < sizeof bad_write_reply ? CSMB_PR_NEED_MORE
+                                                 : CSMB_PR_FRAME);
+        TCHECK_EQ(n, 0);
+    }
+    TCHECK_EQ(p.tid, 0x0366);
+    TCHECK_EQ(p.unit, 0x64);
+    TCHECK_EQ(p.plen, 5);
+    TCHECK(memcmp(p.pdu, bad_write_reply + CSMB_MBAP_LEN, 5) == 0);
+
+    /* an exception reply with the wrong length is 2 PDU bytes */
+    csmb_mbap_parser_reset(&p);
+    csmb_mbap_parser_expect_write_reply(&p, 0x0367, 0x64);
+    in = exc;
+    n = sizeof exc;
+    TCHECK_EQ(csmb_mbap_parser_feed(&p, &in, &n), CSMB_PR_FRAME);
+    TCHECK_EQ(n, 0);
+    TCHECK_EQ(p.plen, 2);
+    TCHECK_EQ(p.pdu[0], 0x90);
+    TCHECK_EQ(p.pdu[1], 0x02);
+
+    /* a frame with another transaction id is sized by its length field,
+     * and the write reply behind it still parses */
+    csmb_mbap_parser_reset(&p);
+    csmb_mbap_parser_expect_write_reply(&p, 0x0366, 0x64);
+    in = other;
+    n = sizeof other;
+    TCHECK_EQ(csmb_mbap_parser_feed(&p, &in, &n), CSMB_PR_FRAME);
+    TCHECK_EQ(n, 0);
+    TCHECK_EQ(p.tid, 0x7a01);
+    TCHECK_EQ(p.plen, 6);
+    csmb_mbap_parser_reset(&p);
+    in = bad_write_reply;
+    n = sizeof bad_write_reply;
+    TCHECK_EQ(csmb_mbap_parser_feed(&p, &in, &n), CSMB_PR_FRAME);
+    TCHECK_EQ(n, 0);
+    TCHECK_EQ(p.plen, 5);
+
+    /* not armed (any other unit), or no longer armed: the length field
+     * rules, so the parser waits for 16 PDU bytes */
+    csmb_mbap_parser_init(&p);
+    in = bad_write_reply;
+    n = sizeof bad_write_reply;
+    TCHECK_EQ(csmb_mbap_parser_feed(&p, &in, &n), CSMB_PR_NEED_MORE);
+    TCHECK_EQ(p.plen, 16);
+    csmb_mbap_parser_init(&p);
+    csmb_mbap_parser_expect_write_reply(&p, 0x0366, 0x64);
+    csmb_mbap_parser_expect_clear(&p);
+    in = bad_write_reply;
+    n = sizeof bad_write_reply;
+    TCHECK_EQ(csmb_mbap_parser_feed(&p, &in, &n), CSMB_PR_NEED_MORE);
+}
+
 TEST_MAIN(test_crc16_reference, test_crc16_known,
           test_build_read, test_build_write_single, test_build_write_multi,
           test_build_responses,
           test_mbap_frames, test_mbap_three_part, test_mbap_back_to_back,
-          test_mbap_bad,
+          test_mbap_bad, test_mbap_bad_write_reply_length,
           test_rtu_master, test_rtu_slave, test_rtu_bad,
           test_decode_request_validation)

@@ -92,10 +92,25 @@ typedef struct csmb_mbap_parser {
     uint16_t plen;         /* PDU length (valid after FRAME) */
     uint16_t tid;          /* transaction id (valid after FRAME) */
     uint8_t  unit;         /* unit id (valid after FRAME) */
+    /* a write reply whose MBAP length is not to be trusted (see
+     * csmb_mbap_parser_expect_write_reply) */
+    int      wr_armed;     /* such a reply is expected */
+    uint16_t wr_tid;       /* ... with this transaction id */
+    uint8_t  wr_unit;      /* ... from this unit */
+    int      size_by_fc;   /* this frame is one: plen comes from pdu[0] */
 } csmb_mbap_parser;
 
 void csmb_mbap_parser_init(csmb_mbap_parser *p);
 void csmb_mbap_parser_reset(csmb_mbap_parser *p);
+/* For units whose FC15/FC16 replies carry a wrong MBAP length
+ * (CSMB_UNIT_BAD_WRITE_REPLY_LENGTH): the frame with transaction id TID
+ * from UNIT is taken as a write reply, 5 PDU bytes, or 2 when its first
+ * byte says exception, whatever its length field says.  Every other frame
+ * is still sized by its length field.  Stays in force until cleared or
+ * armed again; csmb_mbap_parser_init() clears it. */
+void csmb_mbap_parser_expect_write_reply(csmb_mbap_parser *p, uint16_t tid,
+                                         uint8_t unit);
+void csmb_mbap_parser_expect_clear(csmb_mbap_parser *p);
 csmb_parse_ret csmb_mbap_parser_feed(csmb_mbap_parser *p,
                                      const uint8_t **in, size_t *len);
 

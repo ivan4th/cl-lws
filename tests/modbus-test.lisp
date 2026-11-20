@@ -751,3 +751,115 @@ total-len); else NIL."
     ;; many attempts the window covered
     (is (equal '((:connecting :none) (:offline :connect-failed))
                (reverse (rec-conn-states rec))))))
+
+;;; A Modbus/TCP unit whose FC16 reply carries a wrong MBAP length (17
+;;; where 6 is right), as a scanning magnet power supply sends it. The fake
+;;; unit below serves holding registers 1..7 of unit 100 over a raw
+;;; listener: reads are answered as they should be, writes with the wrong
+;;; length. With :BAD-WRITE-REPLY-LENGTH on the unit the write completes;
+;;; without it the master waits for bytes that never come.
+
+(defclass mb-bad-length-unit ()
+  ((registers :initform (make-array 8 :initial-element 0) :reader mb-unit-registers)
+   (rx :initform (make-array 64 :element-type '(unsigned-byte 8)
+                                :adjustable t :fill-pointer 0)
+       :reader mb-unit-rx)))
+
+(defun pdu-u16 (pdu index)
+  (logior (ash (aref pdu index) 8) (aref pdu (1+ index))))
+
+(defun mb-bad-length-unit-reply (fake-unit unit tid pdu)
+  (let ((registers (mb-unit-registers fake-unit))
+        (start (pdu-u16 pdu 1))
+        (count (pdu-u16 pdu 3)))
+    (ecase (aref pdu 0)
+      (3
+       (mbap-frame tid unit
+                   (apply #'octets 3 (* 2 count)
+                          (iter (for address from start below (+ start count))
+                                (collect (u16-hi (aref registers address)))
+                                (collect (u16-lo (aref registers address)))))))
+      (16
+       (iter (for index from 0 below count)
+             (setf (aref registers (+ start index))
+                   (pdu-u16 pdu (+ 6 (* 2 index)))))
+       (let ((frame (mbap-frame tid unit (subseq pdu 0 5))))
+         (setf (aref frame 4) #x00
+               (aref frame 5) #x11)
+         frame)))))
+
+(defmethod on-raw-accept ((fake-unit mb-bad-length-unit) listener conn)
+  (declare (ignore listener conn))
+  (setf (fill-pointer (mb-unit-rx fake-unit)) 0)
+  fake-unit)
+
+(defmethod on-raw-rx ((fake-unit mb-bad-length-unit) conn octets)
+  (let ((rx (mb-unit-rx fake-unit)))
+    (iter (for octet in-vector octets)
+          (vector-push-extend octet rx))
+    (iter (multiple-value-bind (unit tid pdu total) (mb-parse-frame rx)
+            (unless unit (finish))
+            (mb-drop rx total)
+            (raw-write conn (mb-bad-length-unit-reply fake-unit unit tid pdu))))))
+
+(defmethod on-raw-closed ((fake-unit mb-bad-length-unit) conn)
+  (declare (ignore conn)))
+
+(defun run-bad-write-reply-length-case (bad-write-reply-length)
+  "Write 256 to register 4 of the fake unit. Returns the status of the
+   write and the value the unit has in register 4."
+  (let ((fake-unit (make-instance 'mb-bad-length-unit))
+        (rec nil)
+        (timed-out nil))
+    (with-lws-context (context)
+      (setf rec (make-instance 'mb-master-recorder :context context))
+      (let ((listener (raw-listen context 0 fake-unit :iface "127.0.0.1")))
+        (unwind-protect
+             (progn
+               (schedule context *test-timeout-seconds*
+                         #'(lambda () (setf timed-out t) (stop-context context)))
+               (let ((master (modbus-master-open
+                              context
+                              (list :tcp "127.0.0.1" (raw-listener-port listener))
+                              rec
+                              :heartbeat 0.03
+                              :response-timeout 0.3)))
+                 (setf (rec-master rec) master)
+                 (modbus-add-unit master 100
+                                  :force-multi-write t
+                                  :bad-write-reply-length bad-write-reply-length)
+                 (setf (rec-h1 rec) (modbus-subscribe master 100 :holding 1 7)
+                       (rec-phases rec)
+                       (vector
+                        ;; the registers were read: write one of them
+                        (list #'(lambda (r) (>= (uc r (rec-h1 r)) 1))
+                              #'(lambda (r)
+                                  (setf (rec-op r)
+                                        (modbus-write (rec-master r) 100
+                                                      '((:holding 4 (256)))))))
+                        ;; the write is over, one way or the other
+                        (list #'(lambda (r)
+                                  (ev-any r :write-done
+                                          #'(lambda (e) (eql (second e) (rec-op r)))))
+                              #'(lambda (r) (declare (ignore r))))))
+                 (schedule context 0.02 #'(lambda () (rec-drive rec)) :repeat t)
+                 (run-context context)))
+          (when (rec-master rec) (modbus-master-close (rec-master rec)))
+          (raw-listener-close listener))))
+    (is (null timed-out))
+    (values (third (find-if #'(lambda (e)
+                                (and (eq (first e) :write-done)
+                                     (eql (second e) (rec-op rec))))
+                            (rec-events rec)))
+            (aref (mb-unit-registers fake-unit) 4))))
+
+(deftest test-modbus-bad-write-reply-length () ()
+  ;; with the unit option the write completes
+  (multiple-value-bind (status value) (run-bad-write-reply-length-case t)
+    (is (eq :ok status))
+    (is (= 256 value)))
+  ;; without it the unit took the write, but the master never sees the end
+  ;; of the reply
+  (multiple-value-bind (status value) (run-bad-write-reply-length-case nil)
+    (is (eq :timeout status))
+    (is (= 256 value))))

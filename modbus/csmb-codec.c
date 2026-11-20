@@ -62,6 +62,20 @@ void csmb_mbap_parser_reset(csmb_mbap_parser *p)
 {
     p->got = 0;
     p->have_header = 0;
+    p->size_by_fc = 0;
+}
+
+void csmb_mbap_parser_expect_write_reply(csmb_mbap_parser *p, uint16_t tid,
+                                         uint8_t unit)
+{
+    p->wr_armed = 1;
+    p->wr_tid = tid;
+    p->wr_unit = unit;
+}
+
+void csmb_mbap_parser_expect_clear(csmb_mbap_parser *p)
+{
+    p->wr_armed = 0;
 }
 
 csmb_parse_ret csmb_mbap_parser_feed(csmb_mbap_parser *p,
@@ -79,24 +93,39 @@ csmb_parse_ret csmb_mbap_parser_feed(csmb_mbap_parser *p,
             uint16_t proto  = rd_u16(p->hdr + 2);
             uint16_t length = rd_u16(p->hdr + 4);
 
-            /* length covers unit + PDU: 2..254 => PDU 1..253 */
-            if (proto != 0 || length < 2 || length > CSMB_MAX_PDU + 1)
+            if (proto != 0)
                 return CSMB_PR_BAD;
             p->tid  = rd_u16(p->hdr);
             p->unit = p->hdr[6];
-            p->plen = (uint16_t)(length - 1);
+            if (p->wr_armed && p->tid == p->wr_tid && p->unit == p->wr_unit) {
+                /* the expected write reply: its length field is not
+                 * looked at; read the function code first */
+                p->size_by_fc = 1;
+                p->plen = 1;
+            } else {
+                /* length covers unit + PDU: 2..254 => PDU 1..253 */
+                if (length < 2 || length > CSMB_MAX_PDU + 1)
+                    return CSMB_PR_BAD;
+                p->plen = (uint16_t)(length - 1);
+            }
         }
         p->have_header = 1;
         p->got = 0;
     }
 
-    while (p->got < p->plen && *len > 0) {
-        p->pdu[p->got++] = *(*in)++;
-        (*len)--;
+    for (;;) {
+        while (p->got < p->plen && *len > 0) {
+            p->pdu[p->got++] = *(*in)++;
+            (*len)--;
+        }
+        if (p->got < p->plen)
+            return CSMB_PR_NEED_MORE;
+        if (!p->size_by_fc)
+            return CSMB_PR_FRAME;
+        /* FC15/FC16 reply: fc + address + count; exception: fc + code */
+        p->size_by_fc = 0;
+        p->plen = (p->pdu[0] & 0x80) ? 2 : 5;
     }
-    if (p->got < p->plen)
-        return CSMB_PR_NEED_MORE;
-    return CSMB_PR_FRAME;
 }
 
 /* ---- RTU frame parser ---- */

@@ -493,13 +493,18 @@ is closed by the engine."
   (values))
 
 (defun modbus-add-unit (master unit &key (request-delay 0) (stale-timeout 0)
-                                         no-verify-write force-multi-write)
+                                         no-verify-write force-multi-write
+                                         bad-write-reply-length)
   "Register UNIT for polling.  REQUEST-DELAY (seconds) paces requests;
 STALE-TIMEOUT (seconds, 0 = 20) bounds silence before the unit's spans go
 stale.  NO-VERIFY-WRITE accepts any non-exception write response;
-FORCE-MULTI-WRITE never uses FC5/FC6."
+FORCE-MULTI-WRITE never uses FC5/FC6.  BAD-WRITE-REPLY-LENGTH is for a
+Modbus/TCP unit whose FC15/FC16 replies carry a wrong MBAP length: such a
+reply is sized by its function code."
   (let ((flags (logior (if no-verify-write +csmb-unit-no-verify-write+ 0)
-                       (if force-multi-write +csmb-unit-fc1516-only+ 0))))
+                       (if force-multi-write +csmb-unit-fc1516-only+ 0)
+                       (if bad-write-reply-length
+                           +csmb-unit-bad-write-reply-length+ 0))))
     (%modbus-check
      (%csmb-master-add-unit (modbus-master-engine-ptr master) unit
                             (%secs->ms request-delay) (%secs->ms stale-timeout)

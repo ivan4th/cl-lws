@@ -225,6 +225,10 @@ typedef struct csmb_master csmb_master;
 #define CSMB_UNIT_NO_VERIFY_WRITE 1u  /* accept any non-exception response
                                          to writes (broken echoes) */
 #define CSMB_UNIT_FC1516_ONLY     2u  /* never use FC5/FC6 */
+#define CSMB_UNIT_BAD_WRITE_REPLY_LENGTH 4u  /* Modbus/TCP: the unit's
+                                         FC15/FC16 replies carry a wrong
+                                         MBAP length; size them by their
+                                         function code instead */
 
 /* subscribe flags */
 #define CSMB_SPAN_ALWAYS 1u  /* publish every completed read, not only

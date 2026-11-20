@@ -161,6 +161,17 @@ static void master_pump(csmb_master *m)
             return;
         m->cur_tid = tid;
         m->in_flight = 1;
+        {
+            csmb_sunit *u = csmb_sched_find_unit(&m->sched, m->pending.unit);
+
+            if (u && (u->flags & CSMB_UNIT_BAD_WRITE_REPLY_LENGTH) &&
+                (m->pending.fc == CSMB_FC_WRITE_MULTI_COILS ||
+                 m->pending.fc == CSMB_FC_WRITE_MULTI_REGS))
+                csmb_mbap_parser_expect_write_reply(&m->conn->mbap, tid,
+                                                    m->pending.unit);
+            else
+                csmb_mbap_parser_expect_clear(&m->conn->mbap);
+        }
         csmb_conn_send(m->conn, frame, (size_t)flen);
     }
 
