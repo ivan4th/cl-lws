@@ -53,9 +53,8 @@ handler for CONNECTION, or NIL to drop it."))
 (defvar *raw-listeners* (make-hash-table)
   "Maps vhost pointer address -> raw-listener.  Event loop thread only.")
 
-(define-lws-function raw-connect (context host port handler)
-  "Start a raw TCP client connection.  Returns a raw-connection whose
-state is :connecting; ON-RAW-CONNECTED / ON-RAW-CONNECT-ERROR follow."
+(defun %raw-connect (context host port handler)
+  "RAW-CONNECT without the call hook, for the RFB client."
   (let* ((conn (%make-raw-connection context handler))
          (id (register-lws-object conn)))
     (setf (raw-connection-id conn) id)
@@ -85,13 +84,18 @@ state is :connecting; ON-RAW-CONNECTED / ON-RAW-CONNECT-ERROR follow."
                  ;; connection object.
                  (setf (raw-connection-state conn) :connect-failed)
                  (unregister-lws-object id)
-                 (without-call-hook
-                   (schedule context nil
-                             #'(lambda ()
-                                 (on-raw-connect-error handler conn "connect failed")))))
+                 (%schedule context nil
+                            #'(lambda ()
+                                (on-raw-connect-error handler conn "connect failed"))
+                            nil))
                 (t
                  (setf (raw-connection-wsi conn) wsi))))))
     conn))
+
+(define-lws-function raw-connect (context host port handler)
+  "Start a raw TCP client connection.  Returns a raw-connection whose
+state is :connecting; ON-RAW-CONNECTED / ON-RAW-CONNECT-ERROR follow."
+  (%raw-connect context host port handler))
 
 (define-lws-function raw-listen (context port handler &key iface)
   "Create a raw TCP listener on PORT (0 = pick an ephemeral port).
@@ -137,9 +141,8 @@ Returns a raw-listener."
     (unregister-lws-object (raw-listener-id listener)))
   (values))
 
-(define-lws-function raw-write (conn octets &key (start 0) (end (length octets)))
-  "Queue OCTETS for sending.  The data is copied; the caller may reuse
-the buffer.  Returns the number of octets queued."
+(defun %raw-write (conn octets start end)
+  "RAW-WRITE without the call hook, for the RFB client."
   (let ((chunk (make-array (- end start) :element-type '(unsigned-byte 8))))
     (replace chunk octets :start2 start :end2 end)
     (setf (raw-connection-out-queue conn)
@@ -149,8 +152,13 @@ the buffer.  Returns the number of octets queued."
       (%lws-callback-on-writable (raw-connection-wsi conn)))
     (length chunk)))
 
-(define-lws-function raw-close (conn &key abort)
-  "Close CONN.  Without ABORT, queued output is flushed first."
+(define-lws-function raw-write (conn octets &key (start 0) (end (length octets)))
+  "Queue OCTETS for sending.  The data is copied; the caller may reuse
+the buffer.  Returns the number of octets queued."
+  (%raw-write conn octets start end))
+
+(defun %raw-close (conn abort)
+  "RAW-CLOSE without the call hook, for the RFB client."
   (cond ((eq (raw-connection-state conn) :closed))
         ((or abort
              (null (raw-connection-out-queue conn))
@@ -163,6 +171,10 @@ the buffer.  Returns the number of octets queued."
          (setf (raw-connection-close-requested-p conn) t)
          (%lws-callback-on-writable (raw-connection-wsi conn))))
   (values))
+
+(define-lws-function raw-close (conn &key abort)
+  "Close CONN.  Without ABORT, queued output is flushed first."
+  (%raw-close conn abort))
 
 (define-lws-function raw-peer (conn)
   "Peer address as a string, or NIL."

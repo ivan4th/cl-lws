@@ -70,11 +70,20 @@ instead of being logged (the connection is closed in the latter case).")
 ;;; the call hook
 ;;;
 ;;; An application that keeps a record of what it does to the outside
-;;; must know of a call that goes past its records.  For that, the functions through which an application
-;;; acts on the outside or reads from it are defined with
-;;; DEFINE-LWS-FUNCTION, and each of them calls *CALL-HOOK* first.
-;;; The library decides nothing: what a call means is the business of
-;;; the function in the hook.
+;;; must know of a call that goes past its records.  For that, the
+;;; functions through which an application acts on the outside or
+;;; reads from it are defined with DEFINE-LWS-FUNCTION, and each of
+;;; them calls *CALL-HOOK* first (through NOTE-LWS-CALL, which a
+;;; definition that the macro does not fit can call itself).  The
+;;; library decides nothing: what a call means is the business of the
+;;; function in the hook.
+;;;
+;;; The library itself never calls a function that has the hook (a
+;;; test looks for such calls).  A function that the library needs too
+;;; is written twice: the body in a plain function with % before its
+;;; name, and the public function, which tells the hook and calls the
+;;; plain one (SCHEDULE and %SCHEDULE).  The LWS-REPL system is the
+;;; exception, see below.
 ;;;
 ;;; Defined so: SCHEDULE, CANCEL-TIMER and DEFER; the raw connections
 ;;; and listeners; the fd watches; the HTTP server with the readers of
@@ -112,8 +121,9 @@ instead of being logged (the connection is closed in the latter case).")
 (defvar *call-hook* nil
   "NIL, or a function of one argument.  Every function that is defined
 with DEFINE-LWS-FUNCTION calls it with its own name before its body
-runs.  Bind the variable in the thread that runs the event loop; other
-threads then have no hook.
+runs, and so does whatever calls NOTE-LWS-CALL itself.  Bind the
+variable in the thread that runs the event loop; other threads then
+have no hook.
 
 The hook may signal an error, and the function then does nothing.  But
 where the function was called from code that the loop runs (a handler,
@@ -127,36 +137,53 @@ what it saw.")
 #+sbcl
 (declaim (sb-ext:always-bound *call-hook*))
 
+(declaim (inline note-lws-call))
+(defun note-lws-call (name)
+  "Tell *CALL-HOOK*, if there is one, of a call of NAME.  NAME is a
+symbol, also where the name of the definition is not one: the hook of
+a function with the name (SETF FOO) gets a symbol that says so, such
+as SET-FOO.  With no hook this costs one test of the variable.
+DEFINE-LWS-FUNCTION puts this form first in the function that it
+defines.  Use the form itself where that macro does not fit, so that
+only this function and the form that turns the hook off name the
+variable.  It must run once for a call: first in a function with a
+(SETF NAME) name; in a generic function, in one method that every call
+runs and no other; for a macro, in the code that the macro expands to,
+not in the macro."
+  (let ((hook *call-hook*))
+    (when hook
+      (funcall hook name)))
+  (values))
+
 (defmacro define-lws-function (&whole whole name lambda-list &body body)
   "Define NAME, a function through which an application acts on the
 outside or reads from it.  The form is DEFUN with one addition: the
-function calls *CALL-HOOK*, if there is one, with NAME before its body
-runs (the default forms of its lambda list run first).  With no hook
-the addition costs one test of the variable.  NAME is a symbol.  The
-function is noted on the name, so that a test can tell which functions
-have the hook."
+function tells the call hook of the call (NOTE-LWS-CALL) before its
+body runs (the default forms of its lambda list run first).  NAME is a
+symbol; where this form does not fit, see NOTE-LWS-CALL.  The function
+is noted on the name, so that the tests can tell which functions have
+the hook; the tests do not know of a definition that calls
+NOTE-LWS-CALL itself."
   (check-type name symbol)
   (multiple-value-bind (forms declarations documentation)
       (parse-body body :documentation t :whole whole)
-    (with-gensyms (hook)
-      `(progn
-         (defun ,name ,lambda-list
-           ,@(when documentation (list documentation))
-           ,@declarations
-           (let ((,hook *call-hook*))
-             (when ,hook
-               (funcall ,hook ',name)))
-           ;; an empty body returns NIL, as in DEFUN
-           ,@(or forms '(nil)))
-         ;; the function itself: a later plain DEFUN of the name does
-         ;; not pass for a function with the hook
-         (setf (get ',name 'call-hook) (function ,name))
-         ',name))))
+    `(progn
+       (defun ,name ,lambda-list
+         ,@(when documentation (list documentation))
+         ,@declarations
+         (note-lws-call ',name)
+         ;; an empty body returns NIL, as in DEFUN
+         ,@(or forms '(nil)))
+       ;; the function itself: a later plain DEFUN of the name does
+       ;; not pass for a function with the hook
+       (setf (get ',name 'call-hook) (function ,name))
+       ',name)))
 
 (defmacro without-call-hook (&body body)
-  "Run BODY with no call hook.  For code that is not the application:
-a call that the library makes of one of its own public functions, and
-code that stands in for the outside, such as the fake peer of a test."
+  "Run BODY with no call hook.  For code that is not the application
+and stands in for the outside, such as the fake peer of a test.  The
+library has no use for the form: it calls no function that has the
+hook."
   `(let ((*call-hook* nil))
      ,@body))
 
@@ -247,10 +274,8 @@ newer than the groveled enum) return 0."
                  (%free-timer timer))
              (funcall (lws-timer-thunk timer)))))))
 
-(define-lws-function schedule (context seconds thunk &key repeat)
-  "Schedule THUNK to run on the event loop after SECONDS (NIL = as soon
-as the loop is serviced).  With REPEAT, re-run every SECONDS.  Returns
-a timer object for CANCEL-TIMER.  Event loop thread only."
+(defun %schedule (context seconds thunk repeat)
+  "SCHEDULE without the call hook, for the library's own timers."
   (let* ((usec (round (* (or seconds 0) 1000000)))
          (sul (cffi:foreign-alloc '(:struct lws-sorted-usec-list)))
          (timer (%make-lws-timer context thunk (when repeat usec) sul)))
@@ -259,21 +284,30 @@ a timer object for CANCEL-TIMER.  Event loop thread only."
     (%lws-sul-schedule (lws-context-ctx context) 0 sul (cffi:callback lws-sul-cb) usec)
     timer))
 
-(define-lws-function cancel-timer (timer)
-  "Cancel TIMER.  Idempotent.  Event loop thread only."
+(define-lws-function schedule (context seconds thunk &key repeat)
+  "Schedule THUNK to run on the event loop after SECONDS (NIL = as soon
+as the loop is serviced).  With REPEAT, re-run every SECONDS.  Returns
+a timer object for CANCEL-TIMER.  Event loop thread only."
+  (%schedule context seconds thunk repeat))
+
+(defun %cancel-timer (timer)
+  "CANCEL-TIMER without the call hook, for the teardown of a context."
   (when-let ((sul (lws-timer-sul-ptr timer)))
     (when (gethash (cffi:pointer-address sul) *lws-timers*)
       (%lws-sul-cancel sul)
       (%free-timer timer)))
   (values))
 
+(define-lws-function cancel-timer (timer)
+  "Cancel TIMER.  Idempotent.  Event loop thread only."
+  (%cancel-timer timer))
+
 (defun %cancel-context-timers (context)
   (iter (for (nil timer) in-hashtable *lws-timers*)
         (when (eq (lws-timer-context timer) context)
           (collect timer into timers))
         (finally (dolist (timer timers)
-                   (without-call-hook
-                     (cancel-timer timer))))))
+                   (%cancel-timer timer)))))
 
 ;;; context lifecycle
 
