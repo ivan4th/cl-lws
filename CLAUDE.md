@@ -87,9 +87,19 @@ decides nothing; the host application uses the hook to find a call
 that goes past its own record of what it does.
 
 - Such a function is defined with `define-lws-function`, which is
-  `defun` plus the call of the hook.  No function names the hook
-  variable itself.  A new public function that talks to the outside
-  must be defined with it.
+  `defun` plus the call of the hook.  A new public function that talks
+  to the outside must be defined with it.  Only `note-lws-call` and
+  `without-call-hook` name the hook variable.
+- The macro is a convenience for the common case.  Where it does not
+  fit, the definition calls `(note-lws-call 'name)` itself, so that it
+  runs once for a call: first in a function with a `(setf name)` name;
+  in a generic function, in one method that every call runs and no
+  other; for a macro, in the code that the macro expands to.  Nothing
+  is defined that way now, and the two tests below know only the
+  functions that the macro marks: the first such definition must be
+  made known to both (as it stands, the first test reports an exported
+  one as a fault, as an export with no hook or as one with a `setf`
+  form, and the second does not look for the library's calls of it).
 - The comment "the call hook" in `context.lisp` has the one list of
   what is exported and has no hook, with a reason for each group.
   `test-lws-call-hook-covers-the-package` fails for an exported
@@ -99,12 +109,18 @@ that goes past its own record of what it does.
   LWS-VNC system (`vnc-...`, `rfb-...`), and it sees only the systems
   that are loaded: run it with `lws-compress` and `lws-vnc` loaded
   after a change there.
-- A call that the library makes of one of its own public functions is
-  wrapped in `without-call-hook` (the timer that reports a failed
-  connect, the teardown of a context, the RFB client).  Code that
-  stands in for the outside, such as the fake peer of a test, may use
-  the form too.  `lws-repl` does not wrap its `defer` and `schedule`,
-  on purpose (see the comment there).
+- The library never calls a function that has the hook.  A function
+  that the library needs too is written twice: the body in a plain
+  function with `%` before its name, and the public function, which
+  tells the hook and calls the plain one (`schedule` and `%schedule`;
+  also `cancel-timer`, `raw-connect`, `raw-write`, `raw-close` and two
+  readers of an HTTP request).  On SBCL,
+  `test-lws-call-hook-not-called-by-the-library` fails for a call of a
+  hooked function from the library's files.  `lws-repl` is the
+  exception: it calls `defer` and `schedule` with their hooks, on
+  purpose (see the comment there).
+- `without-call-hook` is for code that stands in for the outside, such
+  as the fake peer of a test.  The library does not use it.
 - A reader that is a struct accessor cannot call the hook.  The readers
   that an application uses are functions over a slot with `%` in its
   name (`http-request-method` over `%method`, `raw-listener-port`,

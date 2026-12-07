@@ -56,22 +56,19 @@ RFB-CLIENT-FAIL-REASON)."
     ;; This client is for tests and diagnostics: it is not the
     ;; application, so its connection is no business of the call hook.
     (setf (rfb-client-connection client)
-          (without-call-hook
-            (raw-connect context host port client)))
+          (%raw-connect context host port client))
     client))
 
 (defun rfb-close (client)
   (when (and (rfb-client-connection client)
              (not (eq (rfb-client-state client) :closed)))
-    (without-call-hook
-      (raw-close (rfb-client-connection client))))
+    (%raw-close (rfb-client-connection client) nil))
   (values))
 
 (defun rfb-send-octets (client octets)
   "Send raw OCTETS (a list or vector of bytes) as they are."
-  (without-call-hook
-    (raw-write (rfb-client-connection client)
-               (coerce octets '(simple-array (unsigned-byte 8) (*)))))
+  (let ((octets (coerce octets '(simple-array (unsigned-byte 8) (*)))))
+    (%raw-write (rfb-client-connection client) octets 0 (length octets)))
   (values))
 
 (defun %rfb-u16 (value)

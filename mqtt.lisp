@@ -163,12 +163,12 @@ are called on the event loop thread."
                    ;; is ours to deliver, asynchronously, once the
                    ;; caller has the session object.
                    (%mqtt-cleanup-session session)
-                   (without-call-hook
-                     (schedule context nil
-                               #'(lambda ()
-                                   (when on-connect-error
-                                     (funcall on-connect-error session
-                                              "connect failed"))))))
+                   (%schedule context nil
+                              #'(lambda ()
+                                  (when on-connect-error
+                                    (funcall on-connect-error session
+                                             "connect failed")))
+                              nil))
                   (t
                    (setf (mqtt-session-wsi session) wsi)))))))
     session))

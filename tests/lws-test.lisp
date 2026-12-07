@@ -236,9 +236,8 @@ stops the loop at the first one.  It calls nothing that has a hook."))
   (stop-context (failed-connect-client-context client)))
 
 (deftest test-lws-call-hook-not-for-the-library () ()
-  ;; A call that the library makes of one of its own public functions
-  ;; does not reach the hook.  The teardown of a context cancels the
-  ;; timers that are left...
+  ;; What the library does for itself does not reach the hook.  The
+  ;; teardown of a context cancels the timers that are left...
   (is (equal '(schedule)
              (call-with-noted-calls
               #'(lambda ()
@@ -303,6 +302,69 @@ stops the loop at the first one.  It calls nothing that has a hook."))
                       (cancel-timer (schedule context 10 #'(lambda ())))
                       (without-call-hook
                         (cancel-timer unnoted)))))))))
+
+(deftest test-lws-note-lws-call () ()
+  ;; the form that DEFINE-LWS-FUNCTION puts into a function, for a
+  ;; definition that the macro does not fit
+  (is (equal '(some-call other-call)
+             (call-with-noted-calls
+              #'(lambda ()
+                  (is (null (multiple-value-list (lws::note-lws-call 'some-call))))
+                  (lws::note-lws-call 'other-call)))))
+  ;; with no hook it does nothing
+  (is (null (multiple-value-list (lws::note-lws-call 'some-call)))))
+
+#+sbcl
+(defun calls-by-name (symbol)
+  "The calls of the function SYMBOL by name in compiled code, from the
+cross-reference data of the compiler: a list of (CALLER SYMBOL
+FILE-NAME KIND).  KIND is :LIBRARY for a file of the library (they are
+all in its directory itself), :LWS-REPL for the file of that system,
+:THIS-FILE, or NIL for any other file."
+  (let ((library-directory (pathname-directory
+                            (truename (asdf:system-source-directory :lws))))
+        (this-file (truename (asdf:system-relative-pathname :lws.tests
+                                                            "tests/lws-test.lisp"))))
+    (iter (for (caller . source) in (sb-introspect:who-calls symbol))
+          (for path = (when-let ((path (sb-introspect:definition-source-pathname
+                                        source)))
+                        (probe-file path)))
+          (when path
+            (collect (list caller symbol (file-namestring path)
+                           (cond ((equal path this-file) :this-file)
+                                 ((not (equal library-directory
+                                              (pathname-directory path)))
+                                  nil)
+                                 ((equal "lws-repl" (pathname-name path)) :lws-repl)
+                                 (t :library))))))))
+
+#+sbcl
+(deftest test-lws-call-hook-not-called-by-the-library () ()
+  ;; The library calls no function that has the hook: it has plain
+  ;; functions for its own use (%SCHEDULE for SCHEDULE).  LWS-REPL is
+  ;; the exception, on purpose.
+  ;;
+  ;; This sees, in a function of a system that is loaded: a call by
+  ;; name, #'NAME, and FUNCALL or APPLY of a constant 'NAME.  It does
+  ;; not see: a call of a name that is found at run time; a call in a
+  ;; toplevel form, which runs once at load time; a file that was
+  ;; compiled with no cross-reference data; a definition that calls
+  ;; NOTE-LWS-CALL itself, which has no mark.
+  (let ((calls (iter (for symbol in-package :lws)
+                     (when (and (eq (symbol-package symbol) (find-package :lws))
+                                (get symbol 'lws::call-hook))
+                       (appending (calls-by-name symbol))))))
+    (is (null (remove :library calls :key #'fourth :test-not #'eq)))
+    ;; The data is there, and the files are told apart: a call that
+    ;; this file makes, and two that the library makes of a plain
+    ;; function.
+    (is (member '(call-with-test-context schedule "lws-test.lisp" :this-file) calls
+                :test #'equal))
+    (let ((plain-calls (calls-by-name 'lws::%schedule)))
+      (is (member '(lws::%raw-connect lws::%schedule "raw.lisp" :library) plain-calls
+                  :test #'equal))
+      (is (member '(mqtt-connect lws::%schedule "mqtt.lisp" :library) plain-calls
+                  :test #'equal)))))
 
 (define-condition refused-call (error)
   ((name :initarg :name :reader refused-call-name)))

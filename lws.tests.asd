@@ -11,4 +11,5 @@
                (:file "http-test")
                (:file "modbus-test"))
   :depends-on (:lws :vtf :bordeaux-threads :babel :split-sequence
-               #+sbcl (:require :sb-bsd-sockets)))
+               #+sbcl (:require :sb-bsd-sockets)
+               #+sbcl (:require :sb-introspect)))
