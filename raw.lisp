@@ -48,12 +48,12 @@ handler for CONNECTION, or NIL to drop it."))
   context
   vhost
   handler
-  port)
+  %port) ;; read with RAW-LISTENER-PORT
 
 (defvar *raw-listeners* (make-hash-table)
   "Maps vhost pointer address -> raw-listener.  Event loop thread only.")
 
-(defun raw-connect (context host port handler)
+(define-lws-function raw-connect (context host port handler)
   "Start a raw TCP client connection.  Returns a raw-connection whose
 state is :connecting; ON-RAW-CONNECTED / ON-RAW-CONNECT-ERROR follow."
   (let* ((conn (%make-raw-connection context handler))
@@ -85,14 +85,15 @@ state is :connecting; ON-RAW-CONNECTED / ON-RAW-CONNECT-ERROR follow."
                  ;; connection object.
                  (setf (raw-connection-state conn) :connect-failed)
                  (unregister-lws-object id)
-                 (schedule context nil
-                           #'(lambda ()
-                               (on-raw-connect-error handler conn "connect failed"))))
+                 (without-call-hook
+                   (schedule context nil
+                             #'(lambda ()
+                                 (on-raw-connect-error handler conn "connect failed")))))
                 (t
                  (setf (raw-connection-wsi conn) wsi))))))
     conn))
 
-(defun raw-listen (context port handler &key iface)
+(define-lws-function raw-listen (context port handler &key iface)
   "Create a raw TCP listener on PORT (0 = pick an ephemeral port).
 Accepted connections are announced via ON-RAW-ACCEPT on HANDLER.
 Returns a raw-listener."
@@ -120,11 +121,15 @@ Returns a raw-listener."
             (unregister-lws-object id)
             (error "raw-listen: lws_create_vhost failed for port ~s" port))
           (setf (raw-listener-vhost listener) vhost
-                (raw-listener-port listener) (%lws-get-vhost-listen-port vhost)
+                (raw-listener-%port listener) (%lws-get-vhost-listen-port vhost)
                 (gethash (cffi:pointer-address vhost) *raw-listeners*) listener))))
     listener))
 
-(defun raw-listener-close (listener)
+(define-lws-function raw-listener-port (listener)
+  "The port that LISTENER is bound to."
+  (raw-listener-%port listener))
+
+(define-lws-function raw-listener-close (listener)
   (when-let ((vhost (raw-listener-vhost listener)))
     (remhash (cffi:pointer-address vhost) *raw-listeners*)
     (setf (raw-listener-vhost listener) nil)
@@ -132,7 +137,7 @@ Returns a raw-listener."
     (unregister-lws-object (raw-listener-id listener)))
   (values))
 
-(defun raw-write (conn octets &key (start 0) (end (length octets)))
+(define-lws-function raw-write (conn octets &key (start 0) (end (length octets)))
   "Queue OCTETS for sending.  The data is copied; the caller may reuse
 the buffer.  Returns the number of octets queued."
   (let ((chunk (make-array (- end start) :element-type '(unsigned-byte 8))))
@@ -144,7 +149,7 @@ the buffer.  Returns the number of octets queued."
       (%lws-callback-on-writable (raw-connection-wsi conn)))
     (length chunk)))
 
-(defun raw-close (conn &key abort)
+(define-lws-function raw-close (conn &key abort)
   "Close CONN.  Without ABORT, queued output is flushed first."
   (cond ((eq (raw-connection-state conn) :closed))
         ((or abort
@@ -159,7 +164,7 @@ the buffer.  Returns the number of octets queued."
          (%lws-callback-on-writable (raw-connection-wsi conn))))
   (values))
 
-(defun raw-peer (conn)
+(define-lws-function raw-peer (conn)
   "Peer address as a string, or NIL."
   (when-let ((wsi (raw-connection-wsi conn)))
     (cffi:with-foreign-object (buf :uint8 64)

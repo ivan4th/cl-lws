@@ -133,7 +133,12 @@ hook function."
                            condition)
                    (force-output *error-output*))))))
       ;; LWS:SCHEDULE must run on the loop thread; LWS:DEFER is the
-      ;; thread-safe (and loop-thread-safe) way to get there
+      ;; thread-safe (and loop-thread-safe) way to get there.  Both
+      ;; keep their call hook (LWS:*CALL-HOOK*) on purpose: on the loop
+      ;; thread this is a timer that the application's own record of
+      ;; its calls does not have, and the application should hear of
+      ;; it.  (SYNC-ACTION's DEFER runs on another thread, where there
+      ;; is no hook.)
       (lws:defer context
                  #'(lambda ()
                      (lws:schedule context

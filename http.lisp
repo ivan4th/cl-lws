@@ -46,7 +46,7 @@ tx_packet_size), so that a body chunk usually goes out in one send.")
   capture-headers
   mounts-ptr
   foreign-strings
-  port)
+  %port) ;; read with HTTP-SERVER-PORT
 
 (defvar *http-servers* (make-hash-table)
   "Maps vhost pointer address -> http-server.  Event loop thread only.")
@@ -57,13 +57,15 @@ tx_packet_size), so that a body chunk usually goes out in one send.")
   server
   wsi
   (open-p t)
-  method       ;; :get :post :options ...
-  path
-  query-string
-  headers      ;; alist of (lowercase-name . value)
+  ;; The slots with % are what the client sent.  An application reads
+  ;; them with HTTP-REQUEST-METHOD and the other functions below.
+  %method      ;; :get :post :options ...
+  %path
+  %query-string
+  %headers     ;; alist of (lowercase-name . value)
   (body-chunks '())
   (body-size 0)
-  body         ;; octets, set on body completion
+  %body        ;; octets, set on body completion
   dispatched-p
   response     ;; plist (:status :content-type :headers :body)
   response-state ;; nil -> :headers-sent
@@ -71,15 +73,44 @@ tx_packet_size), so that a body chunk usually goes out in one send.")
 
 ;;; request accessors
 
-(defun http-request-header (request name)
-  (assoc-value (http-request-headers request) (string-downcase name)
+(define-lws-function http-request-method (request)
+  "The method of REQUEST: :GET, :POST, :OPTIONS or :OTHER."
+  (http-request-%method request))
+
+(define-lws-function http-request-path (request)
+  "The path of REQUEST, without the query string."
+  (http-request-%path request))
+
+(define-lws-function http-request-query-string (request)
+  "The query string of REQUEST, or NIL."
+  (http-request-%query-string request))
+
+(define-lws-function http-request-headers (request)
+  "The headers of REQUEST that the library keeps: an alist of
+\(lowercase-name . value)."
+  (http-request-%headers request))
+
+(define-lws-function http-request-body (request)
+  "The body of REQUEST as octets (also when it is empty); NIL unless
+REQUEST is a POST."
+  (http-request-%body request))
+
+(defun %http-request-header (request name)
+  (assoc-value (http-request-%headers request) (string-downcase name)
                :test #'equal))
 
-(defun http-request-alive-p (request)
-  "True while the underlying connection is still open."
+(define-lws-function http-request-header (request name)
+  "The value of the header NAME of REQUEST, or NIL."
+  (%http-request-header request name))
+
+(defun %http-request-alive-p (request)
   (and (http-request-open-p request)
        (http-request-wsi request)
        t))
+
+(define-lws-function http-request-alive-p (request)
+  "True while the underlying connection is still open."
+  (%http-request-alive-p request))
 
 ;;; header materialization helpers (HTTP callback only)
 
@@ -109,14 +140,14 @@ tx_packet_size), so that a body chunk usually goes out in one send.")
 (defun %materialize-request (server wsi in len)
   (let ((request (%make-http-request (http-server-context server) server wsi)))
     (setf (http-request-id request) (register-lws-object request)
-          (http-request-method request) (%request-method wsi)
-          (http-request-path request)
+          (http-request-%method request) (%request-method wsi)
+          (http-request-%path request)
           (if (or (cffi:null-pointer-p in) (zerop len))
               "/"
               (cffi:foreign-string-to-lisp in :count len))
-          (http-request-query-string request)
+          (http-request-%query-string request)
           (%hdr-by-token wsi :wsi-token-http-uri-args)
-          (http-request-headers request)
+          (http-request-%headers request)
           (append
            (iter (for (name token) in '(("origin" :wsi-token-origin)
                                         ("authorization" :wsi-token-http-authorization)
@@ -133,7 +164,7 @@ tx_packet_size), so that a body chunk usually goes out in one send.")
 
 ;;; server
 
-(defun http-listen (context port handler &key mounts capture-headers iface)
+(define-lws-function http-listen (context port handler &key mounts capture-headers iface)
   "Create an HTTP server vhost on PORT.  HANDLER is called with an
 http-request for each dynamic request.  MOUNTS is a list of
 \(MOUNTPOINT ORIGIN-DIR &optional DEFAULT-FILE) static mounts served
@@ -186,7 +217,7 @@ materialize into requests.  Returns an http-server."
             (http-server-free server)
             (error "http-listen: lws_create_vhost failed for port ~s" port))
           (setf (http-server-vhost server) vhost
-                (http-server-port server) (%lws-get-vhost-listen-port vhost)
+                (http-server-%port server) (%lws-get-vhost-listen-port vhost)
                 (gethash (cffi:pointer-address vhost) *http-servers*) server))))
     server))
 
@@ -199,7 +230,11 @@ materialize into requests.  Returns an http-server."
         (http-server-foreign-strings server) '())
   (unregister-lws-object (http-server-id server)))
 
-(defun http-server-close (server)
+(define-lws-function http-server-port (server)
+  "The port that SERVER listens on."
+  (http-server-%port server))
+
+(define-lws-function http-server-close (server)
   (when-let ((vhost (http-server-vhost server)))
     (remhash (cffi:pointer-address vhost) *http-servers*)
     (setf (http-server-vhost server) nil)
@@ -338,7 +373,7 @@ Returns the body and the headers to send."
   (let* ((headers (%add-vary headers "Accept-Encoding"))
          (coding (and (>= (length body) *http-compress-min-size*)
                       (http-choose-content-coding
-                       (http-request-header request "accept-encoding"))))
+                       (%http-request-header request "accept-encoding"))))
          (encoded (when coding
                     (handler-case (funcall (cdr coding) body)
                       (error (condition)
@@ -351,8 +386,9 @@ Returns the body and the headers to send."
 
 ;;; responding
 
-(defun http-respond (request &key (status 200) (content-type "text/html")
-                               headers body)
+(define-lws-function http-respond (request
+                                   &key (status 200) (content-type "text/html")
+                                     headers body)
   "Set the response for REQUEST and kick its emission.  BODY is a string
 or an octet vector.  HEADERS is an alist of (name . value) strings.
 The body is compressed with a registered content coding when the client
@@ -362,7 +398,7 @@ HEADERS already has a Content-Encoding or an ETag.  No-op if the
 connection is already gone.  Event loop thread only."
   (when (stringp body)
     (setf body (babel:string-to-octets body :encoding :utf-8)))
-  (cond ((not (http-request-alive-p request))
+  (cond ((not (%http-request-alive-p request))
          (dbg "http-respond: request no longer alive"))
         ((http-request-response request)
          (warn "http-respond: response already set"))
@@ -469,7 +505,7 @@ connection is already gone.  Event loop thread only."
             -1)
            (t
             (let ((request (%materialize-request server wsi in len)))
-              (if (eq (http-request-method request) :post)
+              (if (eq (http-request-%method request) :post)
                   0 ;; wait for the body
                   (%dispatch-request server request wsi)))))))
   (:lws-callback-http-body
@@ -491,7 +527,7 @@ connection is already gone.  Event loop thread only."
              (for chunk in (nreverse (http-request-body-chunks request)))
              (replace body chunk :start1 pos)
              (incf pos (length chunk)))
-       (setf (http-request-body request) body
+       (setf (http-request-%body request) body
              (http-request-body-chunks request) '())
        (%dispatch-request (http-request-server request) request wsi))
      0))

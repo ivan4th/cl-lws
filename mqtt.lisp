@@ -76,10 +76,11 @@ session.  Event loop thread only.")
     (push ptr (mqtt-session-connect-foreign-ptrs session))
     ptr))
 
-(defun mqtt-connect (context &key (host "localhost") (port 1883) client-id
-                               username password (keep-alive 60) (clean-start t)
-                               will-topic will-message (will-qos :qos1) will-retain
-                               on-established on-connect-error on-message on-closed)
+(define-lws-function mqtt-connect (context
+                                   &key (host "localhost") (port 1883) client-id
+                                     username password (keep-alive 60) (clean-start t)
+                                     will-topic will-message (will-qos :qos1) will-retain
+                                     on-established on-connect-error on-message on-closed)
   "Start an MQTT client connection.  Returns an mqtt-session.
 ON-ESTABLISHED (session), ON-CONNECT-ERROR (session message),
 ON-MESSAGE (session topic payload-octets retain-p), ON-CLOSED (session)
@@ -162,11 +163,12 @@ are called on the event loop thread."
                    ;; is ours to deliver, asynchronously, once the
                    ;; caller has the session object.
                    (%mqtt-cleanup-session session)
-                   (schedule context nil
-                             #'(lambda ()
-                                 (when on-connect-error
-                                   (funcall on-connect-error session
-                                            "connect failed")))))
+                   (without-call-hook
+                     (schedule context nil
+                               #'(lambda ()
+                                   (when on-connect-error
+                                     (funcall on-connect-error session
+                                              "connect failed"))))))
                   (t
                    (setf (mqtt-session-wsi session) wsi)))))))
     session))
@@ -204,22 +206,22 @@ are called on the event loop thread."
     (%lws-callback-on-writable (mqtt-session-wsi session)))
   (values))
 
-(defun mqtt-subscribe (session topic &key (qos :qos0) callback)
+(define-lws-function mqtt-subscribe (session topic &key (qos :qos0) callback)
   "Subscribe to TOPIC.  CALLBACK, if given, is called with T on SUBACK
 or NIL if the session dies first."
   (%mqtt-enqueue session (%make-mqtt-op :subscribe topic nil qos nil callback)))
 
-(defun mqtt-unsubscribe (session topic &key callback)
+(define-lws-function mqtt-unsubscribe (session topic &key callback)
   (%mqtt-enqueue session (%make-mqtt-op :unsubscribe topic nil :qos0 nil callback)))
 
-(defun mqtt-publish (session topic payload &key (qos :qos0) retain callback)
+(define-lws-function mqtt-publish (session topic payload &key (qos :qos0) retain callback)
   "Publish PAYLOAD (octets or string) to TOPIC.  CALLBACK, if given, is
 called with T once the message is sent (QoS 0) or acked (QoS 1)."
   (when (stringp payload)
     (setf payload (babel:string-to-octets payload :encoding :utf-8)))
   (%mqtt-enqueue session (%make-mqtt-op :publish topic payload qos retain callback)))
 
-(defun mqtt-disconnect (session)
+(define-lws-function mqtt-disconnect (session)
   "Close the connection (TCP level; see the file header note on LWT)."
   (when-let ((wsi (mqtt-session-wsi session)))
     (%lws-set-timeout wsi :pending-timeout-http-content +lws-to-kill-async+))

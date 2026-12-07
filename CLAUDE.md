@@ -78,6 +78,42 @@ levels are the usual LLL_* bitmask (255/4095 for more).
   "gzip" content codings; `make -C compress check` runs its C tests
   (needs the zlib and libzstd -dev packages)
 
+## The call hook
+
+`lws:*call-hook*` is NIL or a function of one argument.  The functions
+through which an application acts on the outside or reads from it call
+the hook with their own name before their body runs.  The library
+decides nothing; the host application uses the hook to find a call
+that goes past its own record of what it does.
+
+- Such a function is defined with `define-lws-function`, which is
+  `defun` plus the call of the hook.  No function names the hook
+  variable itself.  A new public function that talks to the outside
+  must be defined with it.
+- The comment "the call hook" in `context.lisp` has the one list of
+  what is exported and has no hook, with a reason for each group.
+  `test-lws-call-hook-covers-the-package` fails for an exported
+  function that is neither hooked nor on the list of the test: add a
+  new function to one of the two, and keep the comment in step.  The
+  test exempts by name the handler generic functions (`on-...`) and the
+  LWS-VNC system (`vnc-...`, `rfb-...`), and it sees only the systems
+  that are loaded: run it with `lws-compress` and `lws-vnc` loaded
+  after a change there.
+- A call that the library makes of one of its own public functions is
+  wrapped in `without-call-hook` (the timer that reports a failed
+  connect, the teardown of a context, the RFB client).  Code that
+  stands in for the outside, such as the fake peer of a test, may use
+  the form too.  `lws-repl` does not wrap its `defer` and `schedule`,
+  on purpose (see the comment there).
+- A reader that is a struct accessor cannot call the hook.  The readers
+  that an application uses are functions over a slot with `%` in its
+  name (`http-request-method` over `%method`, `raw-listener-port`,
+  `http-server-port`); the old `setf` forms of these are gone.
+- Bind the hook in the thread that runs the loop; other threads then
+  have none.  An error that the hook signals inside a callback of the
+  loop is turned into a warning by the guard of that callback: a hook
+  that must be heard has to keep a note as well.
+
 ## Gotchas
 
 - lws stores vhost strings (listen_accept_protocol etc.) without
@@ -95,6 +131,10 @@ levels are the usual LLL_* bitmask (255/4095 for more).
   transfer at that deadline.  Hence the chunked body writes in http.lisp.
 - vtf's `(is (not FORM))` ignores the NOT unless FORM is a 2- or
   3-element list (a bare variable, `(f)`, `(f a b c)`): use `is-false`.
+- vtf's `(signals error ...)` and `(signals simple-error ...)` can
+  never fail: the failure "not signalled" is itself a `simple-error`,
+  and the same handler catches it.  Signal a condition of your own and
+  name it in `signals`.
 
 ## Modbus engine (csmb)
 

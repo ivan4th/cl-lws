@@ -13,7 +13,7 @@
   callback
   wsi)
 
-(defun watch-fd (context fd callback)
+(define-lws-function watch-fd (context fd callback)
   "Call CALLBACK (no arguments) whenever FD is readable.  lws takes
 ownership of FD and closes it when the watch is removed; pass a dup.
 Returns an fd-watch for UNWATCH-FD.  Event loop thread only."
@@ -30,7 +30,7 @@ Returns an fd-watch for UNWATCH-FD.  Event loop thread only."
       (set-wsi-object-id wsi id))
     watch))
 
-(defun unwatch-fd (watch)
+(define-lws-function unwatch-fd (watch)
   "Stop watching.  Idempotent.  Closes the underlying (dup'ed) fd."
   (when-let ((wsi (shiftf (fd-watch-wsi watch) nil)))
     (%lws-set-timeout wsi :pending-timeout-http-content +lws-to-kill-async+))
