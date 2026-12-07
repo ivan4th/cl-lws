@@ -197,3 +197,207 @@ stray extra callback to show up before the assertions run."
     (is (not (dead-name-client-connected-p handler)))
     (is (= 1 (length (dead-name-client-errors handler))))
     (is (eq :connect-failed (raw-connection-state conn)))))
+
+;;; the call hook
+
+(defun call-with-noted-calls (fn)
+  "Call FN with a call hook that notes the names it is called with.
+Returns the names, in the order of the calls."
+  (let ((names '()))
+    (let ((*call-hook* #'(lambda (name) (push name names))))
+      (funcall fn))
+    (reverse names)))
+
+(deftest test-lws-call-hook () ()
+  ;; each function of the public interface tells the hook its name
+  ;; before it does anything
+  (is (equal '(schedule cancel-timer raw-listen raw-listener-port raw-listener-close)
+             (call-with-noted-calls
+              #'(lambda ()
+                  (with-lws-context (context)
+                    (cancel-timer (schedule context 10 #'(lambda ())))
+                    (let ((listener (raw-listen context 0 (make-instance 'echo-server)
+                                                :iface "127.0.0.1")))
+                      (is (plusp (raw-listener-port listener)))
+                      (raw-listener-close listener)))))))
+  ;; no hook is the normal state
+  (is (null *call-hook*)))
+
+(defclass failed-connect-client ()
+  ((context :accessor failed-connect-client-context :initform nil)
+   (errors :accessor failed-connect-client-errors :initform 0)
+   (at-once-p :accessor failed-connect-client-at-once-p :initform nil))
+  (:documentation "A raw handler that counts its connect errors and
+stops the loop at the first one.  It calls nothing that has a hook."))
+
+(defmethod on-raw-connect-error ((client failed-connect-client) connection message)
+  (declare (ignore connection message))
+  (incf (failed-connect-client-errors client))
+  (stop-context (failed-connect-client-context client)))
+
+(deftest test-lws-call-hook-not-for-the-library () ()
+  ;; A call that the library makes of one of its own public functions
+  ;; does not reach the hook.  The teardown of a context cancels the
+  ;; timers that are left...
+  (is (equal '(schedule)
+             (call-with-noted-calls
+              #'(lambda ()
+                  (with-lws-context (context)
+                    (schedule context 10 #'(lambda ())))))))
+  ;; ...and RAW-CONNECT makes a timer to report a name that does not
+  ;; resolve, where libwebsockets resolves names at once (see
+  ;; TEST-LWS-RAW-UNRESOLVABLE-HOST).  The one SCHEDULE here is the
+  ;; timeout of CALL-WITH-TEST-CONTEXT.
+  (let ((handler (make-instance 'failed-connect-client)))
+    (is (equal '(schedule raw-connect)
+               (call-with-noted-calls
+                #'(lambda ()
+                    (call-with-test-context
+                     #'(lambda (context)
+                         (setf (failed-connect-client-context handler) context)
+                         (let ((conn (raw-connect context "no-such-host.invalid" 502
+                                                  handler)))
+                           ;; The library's own timer is in use only where
+                           ;; the name fails at once, inside RAW-CONNECT.
+                           ;; Where it does, say so; where libwebsockets
+                           ;; resolves names later, this test shows less.
+                           (when (eq :connect-failed (raw-connection-state conn))
+                             (setf (failed-connect-client-at-once-p handler) t)))))))))
+    (is (= 1 (failed-connect-client-errors handler)))
+    (unless (failed-connect-client-at-once-p handler)
+      (warn "libwebsockets resolved the name later: the timer of RAW-CONNECT was not used"))))
+
+(deftest test-lws-call-hook-not-for-the-mqtt-connect-timer () ()
+  ;; the same for MQTT-CONNECT, which makes a timer to report a name
+  ;; that does not resolve
+  (let ((errors 0))
+    (is (equal '(schedule mqtt-connect)
+               (call-with-noted-calls
+                #'(lambda ()
+                    (call-with-test-context
+                     #'(lambda (context)
+                         (let ((session
+                                 (mqtt-connect context
+                                               :host "no-such-host.invalid"
+                                               :client-id "call-hook-test"
+                                               :on-connect-error
+                                               #'(lambda (session message)
+                                                   (declare (ignore session message))
+                                                   (incf errors)
+                                                   (stop-context context)))))
+                           ;; as in the raw test: the timer is in use
+                           ;; only where the name fails at once
+                           (when (lws::mqtt-session-wsi session)
+                             (warn "libwebsockets resolved the name later: ~
+                                    the timer of MQTT-CONNECT was not used")))))))))
+    (is (= 1 errors))))
+
+(deftest test-lws-without-call-hook () ()
+  ;; calls inside the form are not noted, and the hook is back after it
+  (is (equal '(schedule cancel-timer)
+             (call-with-noted-calls
+              #'(lambda ()
+                  (with-lws-context (context)
+                    (let ((unnoted (without-call-hook
+                                     (schedule context 10 #'(lambda ())))))
+                      (cancel-timer (schedule context 10 #'(lambda ())))
+                      (without-call-hook
+                        (cancel-timer unnoted)))))))))
+
+(define-condition refused-call (error)
+  ((name :initarg :name :reader refused-call-name)))
+
+(deftest test-lws-call-hook-can-stop-a-call () ()
+  ;; a hook that signals: the function does nothing
+  (with-lws-context (context)
+    (let ((timers-before (hash-table-count lws::*lws-timers*)))
+      (signals refused-call
+        (let ((*call-hook* #'(lambda (name)
+                               (error 'refused-call :name name))))
+          (schedule context 10 #'(lambda ()))))
+      (is (= timers-before (hash-table-count lws::*lws-timers*))))))
+
+(deftest test-lws-define-lws-function () ()
+  ;; the form is DEFUN: lambda list, documentation and values stay
+  (eval '(lws::define-lws-function hook-test-function (a &key (b (* 2 a)))
+          "The documentation."
+          (declare (type fixnum a))
+          (values a b)))
+  (eval '(lws::define-lws-function hook-test-empty ()))
+  ;; a name that is not a symbol is refused when the form is expanded
+  (signals type-error
+    (macroexpand-1 '(lws::define-lws-function (setf hook-test-function) (value a)
+                     (list value a))))
+  (let ((function (symbol-function 'hook-test-function))
+        (empty (symbol-function 'hook-test-empty)))
+    ;; the function is noted on its name
+    (is (eq function (get 'hook-test-function 'lws::call-hook)))
+    (is (equal "The documentation." (documentation 'hook-test-function 'function)))
+    (is (equal '(2 4) (multiple-value-list (funcall function 2))))
+    (is (equal '(hook-test-function hook-test-empty)
+               (call-with-noted-calls
+                #'(lambda ()
+                    (is (equal '(2 5) (multiple-value-list (funcall function 2 :b 5))))
+                    ;; an empty body gives NIL, not what the hook returned
+                    (is (null (funcall empty)))))))))
+
+(defparameter *exported-without-call-hook*
+  '(;; what makes, runs and stops a context, and its settings
+    make-lws-context destroy-lws-context call-with-lws-context with-lws-context
+    run-context stop-context set-log-level
+    ;; the form that turns the hook off
+    without-call-hook
+    ;; values that an application was told of already, or passed in
+    raw-connection-state raw-connection-handler mqtt-session-established-p
+    ;; the content codings and the compression functions: no I/O
+    register-http-content-coding http-compressible-content-type-p
+    parse-accept-encoding http-choose-content-coding
+    compress-octets decompress-octets
+    ;; a helper for tests
+    modbus-test-openpty)
+  "The exported functions and macros of LWS that have no call hook,
+besides the handler generic functions (ON-...) and the LWS-VNC system
+(VNC-..., RFB-...).  The reasons are in the comment \"the call hook\"
+in context.lisp.")
+
+(defun call-hook-exempt-by-name-p (symbol)
+  "True for a handler generic function, and for the names of the
+LWS-VNC system."
+  (let ((name (symbol-name symbol)))
+    (or (and (starts-with-subseq "ON-" name)
+             (typep (fdefinition symbol) 'generic-function))
+        (starts-with-subseq "VNC-" name)
+        (starts-with-subseq "RFB-" name))))
+
+(deftest test-lws-call-hook-covers-the-package () ()
+  ;; Every exported function has the hook, or is on the list above, or
+  ;; is exempt by its name.  This looks at what is loaded: a system
+  ;; that defines functions in the package (LWS-COMPRESS, LWS-VNC) is
+  ;; covered when the test runs with it.
+  (let ((unhooked '())
+        (with-setf '())
+        (bad-in-list '()))
+    (do-external-symbols (symbol :lws)
+      (let ((listed-p (member symbol *exported-without-call-hook*)))
+        (when (fboundp symbol)
+          (unless (or listed-p
+                      (call-hook-exempt-by-name-p symbol)
+                      ;; the function that the form made, not a later
+                      ;; plain definition of the name
+                      (and (functionp (get symbol 'lws::call-hook))
+                           (eq (get symbol 'lws::call-hook) (fdefinition symbol))))
+            (push symbol unhooked)))
+        ;; a way to set something has no hook: only a listed reader
+        ;; may have one
+        (when (and (fboundp (list 'setf symbol))
+                   (not listed-p)
+                   (not (and (fboundp symbol) (call-hook-exempt-by-name-p symbol))))
+          (push symbol with-setf))))
+    ;; the list has nothing that is hooked or gone
+    (dolist (symbol *exported-without-call-hook*)
+      (unless (and (not (get symbol 'lws::call-hook))
+                   (eq :external (nth-value 1 (find-symbol (symbol-name symbol) :lws))))
+        (push symbol bad-in-list)))
+    (is (null unhooked))
+    (is (null with-setf))
+    (is (null bad-in-list))))

@@ -67,9 +67,102 @@ instead of being logged (the connection is closed in the latter case).")
             (lws-context-scratch-size context) new-size)))
   (lws-context-scratch-ptr context))
 
+;;; the call hook
+;;;
+;;; An application that keeps a record of what it does to the outside
+;;; must know of a call that goes past its records.  For that, the functions through which an application
+;;; acts on the outside or reads from it are defined with
+;;; DEFINE-LWS-FUNCTION, and each of them calls *CALL-HOOK* first.
+;;; The library decides nothing: what a call means is the business of
+;;; the function in the hook.
+;;;
+;;; Defined so: SCHEDULE, CANCEL-TIMER and DEFER; the raw connections
+;;; and listeners; the fd watches; the HTTP server with the readers of
+;;; a request; the MQTT client; the Modbus master and slave.
+;;;
+;;; This is the one list of what is exported and has no hook, with the
+;;; reason (a test compares it with the package):
+;;;
+;;; - What makes, runs and stops a context (MAKE-LWS-CONTEXT,
+;;;   DESTROY-LWS-CONTEXT, CALL-WITH-LWS-CONTEXT, WITH-LWS-CONTEXT,
+;;;   RUN-CONTEXT, STOP-CONTEXT) and SET-LOG-LEVEL: they are the loop
+;;;   itself and its settings, not something that the loop does.
+;;;   WITHOUT-CALL-HOOK: the form that turns the hook off.
+;;; - The handler generic functions (ON-RAW-..., ON-MODBUS-...): the
+;;;   library calls them, the application does not.
+;;; - RAW-CONNECTION-STATE and MQTT-SESSION-ESTABLISHED-P: their values
+;;;   change only inside a call that has the hook, or just before the
+;;;   handler for that change is called (if the application gave one),
+;;;   so an application that reads them learns nothing that it was not
+;;;   told, or chose not to be told.
+;;;   (HTTP-REQUEST-ALIVE-P is not like that: a client that goes away
+;;;   tells no handler.)  RAW-CONNECTION-HANDLER: it is what the
+;;;   application passed in.
+;;; - The content codings and the compression functions: they compute,
+;;;   they do not talk to anything.
+;;; - The VNC server and the RFB client (the LWS-VNC system): the
+;;;   screen of a console and a client for tests, outside of what an
+;;;   application records.
+;;; - MODBUS-TEST-OPENPTY: a helper for tests.
+;;;
+;;; The LWS-REPL system calls DEFER and SCHEDULE with their hooks, on
+;;; purpose: a form from a REPL that makes a timer on the loop is a
+;;; call that the application's record does not have.
+
+(defvar *call-hook* nil
+  "NIL, or a function of one argument.  Every function that is defined
+with DEFINE-LWS-FUNCTION calls it with its own name before its body
+runs.  Bind the variable in the thread that runs the event loop; other
+threads then have no hook.
+
+The hook may signal an error, and the function then does nothing.  But
+where the function was called from code that the loop runs (a handler,
+a timer, a deferred thunk), the guard of that callback turns the error
+into a warning and abandons what the callback was doing (an lws
+connection is closed; the rest of a batch of deferred thunks or of
+Modbus events is dropped).  The code that runs the loop does not get
+the error.  A hook that must be heard there also has to keep a note of
+what it saw.")
+
+#+sbcl
+(declaim (sb-ext:always-bound *call-hook*))
+
+(defmacro define-lws-function (&whole whole name lambda-list &body body)
+  "Define NAME, a function through which an application acts on the
+outside or reads from it.  The form is DEFUN with one addition: the
+function calls *CALL-HOOK*, if there is one, with NAME before its body
+runs (the default forms of its lambda list run first).  With no hook
+the addition costs one test of the variable.  NAME is a symbol.  The
+function is noted on the name, so that a test can tell which functions
+have the hook."
+  (check-type name symbol)
+  (multiple-value-bind (forms declarations documentation)
+      (parse-body body :documentation t :whole whole)
+    (with-gensyms (hook)
+      `(progn
+         (defun ,name ,lambda-list
+           ,@(when documentation (list documentation))
+           ,@declarations
+           (let ((,hook *call-hook*))
+             (when ,hook
+               (funcall ,hook ',name)))
+           ;; an empty body returns NIL, as in DEFUN
+           ,@(or forms '(nil)))
+         ;; the function itself: a later plain DEFUN of the name does
+         ;; not pass for a function with the hook
+         (setf (get ',name 'call-hook) (function ,name))
+         ',name))))
+
+(defmacro without-call-hook (&body body)
+  "Run BODY with no call hook.  For code that is not the application:
+a call that the library makes of one of its own public functions, and
+code that stands in for the outside, such as the fake peer of a test."
+  `(let ((*call-hook* nil))
+     ,@body))
+
 ;;; deferred thunks (the only cross-thread entry point)
 
-(defun defer (context thunk)
+(define-lws-function defer (context thunk)
   "Run THUNK on the event loop thread as soon as possible.  Thread-safe
 on builds with thread support."
   (with-lws-lock ((lws-context-deferred-lock context))
@@ -154,7 +247,7 @@ newer than the groveled enum) return 0."
                  (%free-timer timer))
              (funcall (lws-timer-thunk timer)))))))
 
-(defun schedule (context seconds thunk &key repeat)
+(define-lws-function schedule (context seconds thunk &key repeat)
   "Schedule THUNK to run on the event loop after SECONDS (NIL = as soon
 as the loop is serviced).  With REPEAT, re-run every SECONDS.  Returns
 a timer object for CANCEL-TIMER.  Event loop thread only."
@@ -166,7 +259,7 @@ a timer object for CANCEL-TIMER.  Event loop thread only."
     (%lws-sul-schedule (lws-context-ctx context) 0 sul (cffi:callback lws-sul-cb) usec)
     timer))
 
-(defun cancel-timer (timer)
+(define-lws-function cancel-timer (timer)
   "Cancel TIMER.  Idempotent.  Event loop thread only."
   (when-let ((sul (lws-timer-sul-ptr timer)))
     (when (gethash (cffi:pointer-address sul) *lws-timers*)
@@ -179,7 +272,8 @@ a timer object for CANCEL-TIMER.  Event loop thread only."
         (when (eq (lws-timer-context timer) context)
           (collect timer into timers))
         (finally (dolist (timer timers)
-                   (cancel-timer timer)))))
+                   (without-call-hook
+                     (cancel-timer timer))))))
 
 ;;; context lifecycle
 

@@ -21,6 +21,9 @@
    #:schedule
    #:cancel-timer
    #:set-log-level
+   ;; the call hook
+   #:*call-hook*
+   #:without-call-hook
    #:*debug-on-callback-error*
    ;; raw tcp
    #:raw-connect

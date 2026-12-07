@@ -211,7 +211,7 @@ IFACE), (:serial DEVICE &key BAUD PARITY DATA-BITS STOP-BITS T35) or
      (destructuring-bind (fd) (rest spec)
        (%call-with-fd-transport fd thunk)))))
 
-(defun modbus-slave-open (context transport handler)
+(define-lws-function modbus-slave-open (context transport handler)
   "Open a Modbus slave on CONTEXT.  TRANSPORT is (:tcp-listen PORT &key
 IFACE) (PORT 0 = ephemeral), (:serial DEVICE &key BAUD PARITY DATA-BITS
 STOP-BITS T35) for an RTU bus, or (:fd FD).  HANDLER receives
@@ -239,7 +239,7 @@ ON-MODBUS-SLAVE-WRITE for register writes.  Returns a modbus-slave."
       (unless ok
         (unregister-lws-object id)))))
 
-(defun modbus-slave-close (slave)
+(define-lws-function modbus-slave-close (slave)
   "Destroy the slave engine and release its id.  In-flight connections
 are closed by the engine."
   (when (modbus-slave-engine-ptr slave)
@@ -248,11 +248,11 @@ are closed by the engine."
     (unregister-lws-object (modbus-slave-id slave)))
   (values))
 
-(defun modbus-slave-listen-port (slave)
+(define-lws-function modbus-slave-listen-port (slave)
   "The actual TCP port the slave listens on (after :tcp-listen 0)."
   (%csmb-slave-listen-port (modbus-slave-engine-ptr slave)))
 
-(defun modbus-register-range (slave unit reg-type start count &key writable safe)
+(define-lws-function modbus-register-range (slave unit reg-type start count &key writable safe)
   "Register a served (UNIT, REG-TYPE) range [START, START+COUNT).  With
 SAFE, the range accepts writes but discards them and always reads 0
 \(WRITABLE is ignored).  Otherwise WRITABLE marks it writable."
@@ -265,7 +265,7 @@ SAFE, the range accepts writes but discards them and always reads 0
                                    (if writable 1 0)))
    "modbus-register-range"))
 
-(defun modbus-set-values (slave unit reg-type start values)
+(define-lws-function modbus-set-values (slave unit reg-type start values)
   "Preset the register values for a range that must fall entirely within
 one registered block.  VALUES is a sequence of integers."
   (let ((count (length values)))
@@ -278,7 +278,7 @@ one registered block.  VALUES is a sequence of integers."
                                unit reg-type start count buf)
        "modbus-set-values"))))
 
-(defun modbus-blacklist (slave unit mode)
+(define-lws-function modbus-blacklist (slave unit mode)
   "Set the blacklist MODE (:none / :soft / :hard) for UNIT.  Soft replies
 with a gateway-target exception; hard drops the connection."
   (%modbus-check
@@ -451,8 +451,8 @@ EXCEPTION set) or :unit-timeout.")
   "Round a duration in seconds to whole milliseconds."
   (max 0 (round (* seconds 1000))))
 
-(defun modbus-master-open (context transport handler
-                           &key (heartbeat 1.0) (response-timeout 1.0))
+(define-lws-function modbus-master-open (context transport handler
+                                         &key (heartbeat 1.0) (response-timeout 1.0))
   "Open a Modbus master on CONTEXT.  TRANSPORT is (:tcp HOST PORT),
 (:serial DEVICE &key BAUD PARITY DATA-BITS STOP-BITS T35) for an RTU line,
 or (:fd FD).  HANDLER receives the ON-MODBUS-* events.  HEARTBEAT and
@@ -483,7 +483,7 @@ RESPONSE-TIMEOUT are in seconds.  Returns a modbus-master."
       (unless ok
         (unregister-lws-object id)))))
 
-(defun modbus-master-close (master)
+(define-lws-function modbus-master-close (master)
   "Destroy the master engine and release its id.  The outgoing connection
 is closed by the engine."
   (when (modbus-master-engine-ptr master)
@@ -492,9 +492,10 @@ is closed by the engine."
     (unregister-lws-object (modbus-master-id master)))
   (values))
 
-(defun modbus-add-unit (master unit &key (request-delay 0) (stale-timeout 0)
-                                         no-verify-write force-multi-write
-                                         bad-write-reply-length)
+(define-lws-function modbus-add-unit (master unit
+                                      &key (request-delay 0) (stale-timeout 0)
+                                        no-verify-write force-multi-write
+                                        bad-write-reply-length)
   "Register UNIT for polling.  REQUEST-DELAY (seconds) paces requests;
 STALE-TIMEOUT (seconds, 0 = 20) bounds silence before the unit's spans go
 stale.  NO-VERIFY-WRITE accepts any non-exception write response;
@@ -511,7 +512,7 @@ reply is sized by its function code."
                             flags)
      "modbus-add-unit")))
 
-(defun modbus-subscribe (master unit reg-type start count &key (mode :on-change))
+(define-lws-function modbus-subscribe (master unit reg-type start count &key (mode :on-change))
   "Subscribe to (UNIT, REG-TYPE) range [START, START+COUNT).  MODE is
 :on-change (publish only on change) or :always (publish every completed
 read).  Returns a span id."
@@ -523,19 +524,19 @@ read).  Returns a span id."
                              (:always +csmb-span-always+)))
    "modbus-subscribe"))
 
-(defun modbus-unsubscribe (master span-id)
+(define-lws-function modbus-unsubscribe (master span-id)
   "Drop the subscription SPAN-ID."
   (%modbus-check
    (%csmb-master-unsubscribe (modbus-master-engine-ptr master) span-id)
    "modbus-unsubscribe"))
 
-(defun modbus-refresh-span (master span-id)
+(define-lws-function modbus-refresh-span (master span-id)
   "Force the next successful read of SPAN-ID to publish, even unchanged."
   (%modbus-check
    (%csmb-master-refresh-span (modbus-master-engine-ptr master) span-id)
    "modbus-refresh-span"))
 
-(defun modbus-set-unit-enabled (master unit enabled)
+(define-lws-function modbus-set-unit-enabled (master unit enabled)
   "Enable/disable polling of UNIT.  Disabling fails its queued writes and
 stales its spans; re-enabling republishes everything."
   (%modbus-check
@@ -543,7 +544,7 @@ stales its spans; re-enabling republishes everything."
                                   (if enabled 1 0))
    "modbus-set-unit-enabled"))
 
-(defun modbus-set-poll-seq (master unit reg-type ranges)
+(define-lws-function modbus-set-poll-seq (master unit reg-type ranges)
   "Set the explicit poll program for (UNIT, REG-TYPE): RANGES is a list of
 \(START . COUNT) conses.  NIL clears it (revert to auto-bunching)."
   (let ((n (length ranges)))
@@ -558,7 +559,7 @@ stales its spans; re-enabling republishes everything."
                                   reg-type arr n)
        "modbus-set-poll-seq"))))
 
-(defun modbus-write (master unit writes)
+(define-lws-function modbus-write (master unit writes)
   "Enqueue a write op: WRITES is a list of (REG-TYPE START VALUES), each a
 request executed back-to-back.  REG-TYPE is :coil or :holding; VALUES is a
 sequence (coils: one 0/1 per coil).  Returns an op id."

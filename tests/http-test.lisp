@@ -181,6 +181,44 @@ no content coding applies; DEFER-SECS answers from a timer."
             (is complete-p)
             (is (equalp (test-pattern size) body)))))
 
+  (deftest test-http-call-hook () ()
+    ;; the readers of a request and the response go through the call
+    ;; hook, on the thread of the event loop
+    (let ((seen '())
+          (calls '()))
+      (let ((*call-hook* #'(lambda (name) (push name calls)))
+            ;; with a content coding registered (here one that leaves
+            ;; the body as it is) HTTP-RESPOND reads Accept-Encoding
+            (*http-content-codings* (list (cons "x-test" (constantly nil)))))
+        (call-with-http-server
+         #'(lambda (context request)
+             (declare (ignore context))
+             (setf seen (list (http-request-method request)
+                              (http-request-path request)
+                              (http-request-query-string request)
+                              (http-request-header request "Accept-Encoding")
+                              (assoc-value (http-request-headers request)
+                                           "accept-encoding" :test #'equal)
+                              (http-request-body request)
+                              (http-request-alive-p request)))
+             ;; a text body that is long enough for a content coding:
+             ;; HTTP-RESPOND reads the Accept-Encoding header by
+             ;; itself, and that read is not for the hook
+             (http-respond request :content-type "text/plain"
+                                   :body (make-string 2000 :initial-element #\a)))
+         #'(lambda (port)
+             (with-open-stream (stream (http-test-connect port))
+               (http-test-send-request stream "/readers?a=1" :accept-encoding "identity")
+               (http-test-read-response stream)))))
+      (is (equal '(:get "/readers" "a=1" "identity" "identity" nil t) seen))
+      ;; the timer is the timeout of CALL-WITH-TEST-CONTEXT; the client
+      ;; thread has no hook, so its HTTP-SERVER-PORT is not here
+      (is (equal '(schedule http-listen
+                   http-request-method http-request-path http-request-query-string
+                   http-request-header http-request-headers http-request-body
+                   http-request-alive-p http-respond)
+                 (reverse calls)))))
+
   (deftest test-http-client-gone-mid-body () ()
     ;; a client closing its connection in the middle of a body leaves the
     ;; server serving the next one normally
