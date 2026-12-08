@@ -173,6 +173,18 @@ are called on the event loop thread."
                    (setf (mqtt-session-wsi session) wsi)))))))
     session))
 
+(defmethod silence-lws-object ((session mqtt-session) context)
+  (when (eq context (mqtt-session-context session))
+    (setf (mqtt-session-on-established session) nil
+          (mqtt-session-on-connect-error session) nil
+          (mqtt-session-on-message session) nil
+          (mqtt-session-on-closed session) nil)
+    ;; the operations that are not done are freed without a word
+    (when-let ((op (mqtt-session-in-flight session)))
+      (setf (mqtt-op-callback op) nil))
+    (dolist (op (mqtt-session-op-queue session))
+      (setf (mqtt-op-callback op) nil))))
+
 (defun %mqtt-fail-op (op)
   (%mqtt-free-op op)
   (when (mqtt-op-callback op)

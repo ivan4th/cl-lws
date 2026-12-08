@@ -540,6 +540,46 @@ total-len); else NIL."
 ;;; connect).  Lifting the blacklist ends the outage with exactly one
 ;;; ONLINE and the initial span publish.
 
+(deftest test-modbus-teardown-tells-the-application-nothing () ()
+  ;; A context is destroyed with a master that is online and its slave
+  ;; in it, and nobody closed them.  The engines go offline as their
+  ;; connection is closed, but for the application that is not an
+  ;; event: its handler hears nothing after the loop has returned.
+  ;; (The two engines are left open on purpose and are not freed: the
+  ;; teardown does not free an engine, and it cannot be closed after
+  ;; it.)
+  (let ((timed-out nil)
+        (rec nil)
+        (at-the-end-of-the-loop nil))
+    (with-lws-context (context)
+      (setf rec (make-instance 'mb-master-recorder :context context))
+      (let ((slave (modbus-slave-open context '(:tcp-listen 0 :iface "127.0.0.1")
+                                      rec)))
+        (schedule context *test-timeout-seconds*
+                  #'(lambda () (setf timed-out t) (stop-context context)))
+        (configure-loopback-slave slave)
+        (let ((master (modbus-master-open context
+                                          (list :tcp "127.0.0.1"
+                                                (modbus-slave-listen-port slave))
+                                          rec
+                                          :heartbeat 0.03
+                                          :response-timeout 0.5)))
+          (modbus-add-unit master 1 :stale-timeout 1.0)
+          (let ((span (modbus-subscribe master 1 :holding 10 5)))
+            ;; the loop ends when the master is online and has data
+            (schedule context 0.02
+                      #'(lambda ()
+                          (when (and (rec-online rec) (plusp (uc rec span)))
+                            (stop-context context)))
+                      :repeat t))
+          (run-context context)
+          (setf at-the-end-of-the-loop (copy-list (rec-events rec))))))
+    ;; the context is destroyed
+    (is-false timed-out)
+    (is-true (rec-online rec))
+    (is (= 0 (rec-offline-count rec)))
+    (is (equal at-the-end-of-the-loop (rec-events rec)))))
+
 (deftest test-modbus-master-forwarder-flap () ()
   (let ((timed-out nil)
         (rec nil))

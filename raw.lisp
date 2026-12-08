@@ -18,7 +18,9 @@
   (:method (handler connection message)
     (declare (ignore handler connection message))))
 
-(defgeneric on-raw-rx (handler connection octets))
+(defgeneric on-raw-rx (handler connection octets)
+  (:method ((handler silent-handler) connection octets)
+    (declare (ignore connection octets))))
 
 (defgeneric on-raw-writable (handler connection)
   (:documentation "Called when the output queue has fully drained.")
@@ -31,7 +33,10 @@
 
 (defgeneric on-raw-accept (handler listener connection)
   (:documentation "Called for a new server connection.  Must return the
-handler for CONNECTION, or NIL to drop it."))
+handler for CONNECTION, or NIL to drop it.")
+  (:method ((handler silent-handler) listener connection)
+    (declare (ignore listener connection))
+    nil))
 
 (defstruct (raw-connection (:constructor %make-raw-connection (context handler)))
   id
@@ -52,6 +57,14 @@ handler for CONNECTION, or NIL to drop it."))
 
 (defvar *raw-listeners* (make-hash-table)
   "Maps vhost pointer address -> raw-listener.  Event loop thread only.")
+
+(defmethod silence-lws-object ((conn raw-connection) context)
+  (when (eq context (raw-connection-context conn))
+    (setf (raw-connection-handler conn) *silent-handler*)))
+
+(defmethod silence-lws-object ((listener raw-listener) context)
+  (when (eq context (raw-listener-context listener))
+    (setf (raw-listener-handler listener) *silent-handler*)))
 
 (defun %raw-connect (context host port handler)
   "RAW-CONNECT without the call hook, for the RFB client."

@@ -78,6 +78,42 @@ levels are the usual LLL_* bitmask (255/4095 for more).
   "gzip" content codings; `make -C compress check` runs its C tests
   (needs the zlib and libzstd -dev packages)
 
+## The teardown of a context
+
+`destroy-lws-context` (the end of `with-lws-context`) tells the
+application nothing.  libwebsockets closes every connection of the
+context then and reports each close, but for the application nothing
+was lost: its loop has ended.  Before the context is destroyed each of
+its registered objects is made silent (`silence-lws-object`): a raw
+connection, a listener, a Modbus master and slave get the handler
+`*silent-handler*`, an MQTT session and its operations lose their
+callbacks, an fd watch and an HTTP server get a function that does
+nothing.  The timers of the context are cancelled.  (The deferred
+thunks that did not run are dropped too; nothing ran them during a
+teardown before, this only lets go of them.)
+
+- An application that must hear of the end of a connection closes it
+  (`raw-close`, `mqtt-disconnect`) and lets the loop run until the
+  close is reported: such a call only asks for the close, and the
+  report comes in a later pass of the loop.  A close in the same
+  handler as `stop-context` is not reported.
+- After a teardown `raw-connection-handler` gives `*silent-handler*`,
+  not what the application passed in, for a connection that was still
+  open at the teardown.
+- The silent handler has no methods of its own for most handler
+  generic functions: it gets their default methods.  A method that an
+  application defines for every handler (unspecialized, or `:before`,
+  `:after` or `:around` on T) still runs for it.
+- A Modbus engine that the application did not close is not freed by
+  the teardown (it was not before either), and it must not be closed
+  after it: its timers belong to the context that is gone.
+- A new kind of object that calls a handler needs a method of
+  `silence-lws-object`, and a handler generic function that has no
+  method for every handler needs one for `silent-handler`.
+  `test-lws-teardown-tells-the-application-nothing` and
+  `test-modbus-teardown-tells-the-application-nothing` show the rule
+  for raw connections and for the Modbus engines.
+
 ## The call hook
 
 `lws:*call-hook*` is NIL or a function of one argument.  The functions
