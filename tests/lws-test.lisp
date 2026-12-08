@@ -198,6 +198,83 @@ stray extra callback to show up before the assertions run."
     (is (= 1 (length (dead-name-client-errors handler))))
     (is (eq :connect-failed (raw-connection-state conn)))))
 
+;;; the teardown of a context
+
+(defclass teardown-witness ()
+  ((context :initarg :context :reader witness-context)
+   (events :initform '() :accessor witness-events
+           :documentation "What the handler was told, newest first")
+   (peer :initarg :peer :initform nil :accessor witness-peer
+         :documentation "For a listener: the witness of the connections
+         that it accepts"))
+  (:documentation "A raw handler that notes everything it is told.  The
+loop is stopped when the client side has received something: both
+sides of the connection are open then."))
+
+(defmethod on-raw-accept ((witness teardown-witness) listener conn)
+  (declare (ignore listener conn))
+  (push :accept (witness-events witness))
+  (witness-peer witness))
+
+(defmethod on-raw-connected ((witness teardown-witness) conn)
+  (push :connected (witness-events witness))
+  (raw-write conn (babel:string-to-octets "ping")))
+
+(defmethod on-raw-connect-error ((witness teardown-witness) conn message)
+  (declare (ignore conn))
+  (push (list :connect-error message) (witness-events witness)))
+
+(defmethod on-raw-rx ((witness teardown-witness) conn octets)
+  (push :rx (witness-events witness))
+  (cond ((witness-peer witness)
+         ;; the client: it has its answer, both sides are open
+         (stop-context (witness-context witness)))
+        (t
+         (raw-write conn octets))))
+
+(defmethod on-raw-closed ((witness teardown-witness) conn)
+  (declare (ignore conn))
+  (push :closed (witness-events witness)))
+
+(deftest test-lws-teardown-tells-the-application-nothing () ()
+  ;; A context is destroyed with a listener, both sides of a connection,
+  ;; a timer and a deferred thunk in it.  For the application that is
+  ;; not a loss of its connections: no handler is called.  The timer
+  ;; does not fire and the thunk does not run; that was so before the
+  ;; handlers were silenced too, and is here so that it stays so.
+  (let ((witnesses '())
+        (timed-out-p nil)
+        (ran '())
+        (at-the-end-of-the-loop nil))
+    (flet ((heard ()
+             (mapcar #'(lambda (witness)
+                         (reverse (witness-events witness)))
+                     witnesses)))
+      (with-lws-context (context)
+        (let* ((accepted (make-instance 'teardown-witness :context context))
+               (listener-witness (make-instance 'teardown-witness
+                                                :context context :peer accepted))
+               ;; the client stops the loop: its peer slot only says so
+               (client (make-instance 'teardown-witness :context context :peer t))
+               (listener (raw-listen context 0 listener-witness :iface "127.0.0.1")))
+          (setf witnesses (list listener-witness accepted client))
+          (schedule context *test-timeout-seconds*
+                    #'(lambda ()
+                        (setf timed-out-p t)
+                        (stop-context context)))
+          (raw-connect context "127.0.0.1" (raw-listener-port listener) client)
+          (run-context context)
+          ;; the loop has returned with everything open; the
+          ;; application leaves a timer and a deferred thunk behind
+          (schedule context 0 #'(lambda () (push :timer ran)))
+          (defer context #'(lambda () (push :deferred ran)))
+          (setf at-the-end-of-the-loop (heard))))
+      ;; the context is destroyed
+      (is-false timed-out-p)
+      (is (equal '((:accept) (:rx) (:connected :rx)) at-the-end-of-the-loop))
+      (is (equal at-the-end-of-the-loop (heard)))
+      (is (null ran)))))
+
 ;;; the call hook
 
 (defun call-with-noted-calls (fn)

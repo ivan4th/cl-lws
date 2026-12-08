@@ -52,6 +52,39 @@
 (defun set-wsi-object-id (wsi id)
   (%lws-set-opaque-user-data wsi (cffi:make-pointer id)))
 
+;;; The teardown of a context.  DESTROY-LWS-CONTEXT closes every
+;;; connection of the context, and libwebsockets tells of each close.
+;;; For the application these are not events: nothing was lost, the
+;;; loop has ended and its objects go away.  So before the context is
+;;; destroyed, each of its objects is made silent: it gets a handler
+;;; that does nothing (or loses its callbacks).  What the library
+;;; frees when a connection closes, it frees as before.  (A Modbus
+;;; engine that the application did not close is not freed by the
+;;; teardown, now as before, and must not be closed after it.)  An
+;;; application that wants to hear of the end of a connection closes
+;;; it and lets its loop run until the close is reported.
+
+(defclass silent-handler () ()
+  (:documentation "The handler of the objects of a context that is
+being destroyed: it does nothing.  The handler generic functions that
+have no method for every handler get one for this class next to their
+definitions."))
+
+(defvar *silent-handler* (make-instance 'silent-handler))
+
+(defgeneric silence-lws-object (object context)
+  (:documentation "CONTEXT is about to be destroyed.  If OBJECT, a
+registered object, belongs to it, make OBJECT tell the application
+nothing from now on.")
+  (:method (object context)
+    (declare (ignore object context))))
+
+(defun silence-lws-objects (context)
+  "Make every registered object of CONTEXT silent, see SILENT-HANDLER."
+  (dolist (object (with-lws-lock (*lws-object-lock*)
+                    (hash-table-values *lws-objects*)))
+    (silence-lws-object object context)))
+
 ;;; wsi destruction catch-all.  LWS_CALLBACK_WSI_DESTROY is delivered
 ;;; unconditionally to the default protocol for every wsi lws tears
 ;;; down, including paths that skip the role close callbacks (e.g. an

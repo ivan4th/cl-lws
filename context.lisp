@@ -106,7 +106,8 @@ instead of being logged (the connection is closed in the latter case).")
 ;;;   told, or chose not to be told.
 ;;;   (HTTP-REQUEST-ALIVE-P is not like that: a client that goes away
 ;;;   tells no handler.)  RAW-CONNECTION-HANDLER: it is what the
-;;;   application passed in.
+;;;   application passed in (the silent handler for a connection
+;;;   that was still open at the teardown of its context).
 ;;; - The content codings and the compression functions: they compute,
 ;;;   they do not talk to anything.
 ;;; - The VNC server and the RFB client (the LWS-VNC system): the
@@ -358,9 +359,20 @@ a timer object for CANCEL-TIMER.  Event loop thread only."
     context))
 
 (defun destroy-lws-context (context)
+  "Destroy CONTEXT: its timers are cancelled and every connection in it
+is closed.  The application is told nothing of that: no handler and no
+callback of an object of the context is called from here on (see \"The
+teardown of a context\" in registry.lisp).  Does nothing for a context
+that is destroyed already."
   (unless (lws-context-destroyed-p context)
     (setf (lws-context-destroyed-p context) t)
     (%cancel-context-timers context)
+    ;; The application hears nothing of what the teardown closes: its
+    ;; objects are made silent.  The thunks that it deferred and that
+    ;; did not run are let go of (nothing runs them from here on).
+    (silence-lws-objects context)
+    (with-lws-lock ((lws-context-deferred-lock context))
+      (setf (lws-context-deferred context) '()))
     (%lws-context-destroy (lws-context-ctx context))
     (when (lws-context-protocols-ptr context)
       (cffi:foreign-free (lws-context-protocols-ptr context)))
@@ -381,6 +393,8 @@ a timer object for CANCEL-TIMER.  Event loop thread only."
       (destroy-lws-context context))))
 
 (defmacro with-lws-context ((var) &body body)
+  "Run BODY with VAR bound to a new context, and destroy the context
+afterwards (DESTROY-LWS-CONTEXT, which tells the application nothing)."
   `(call-with-lws-context #'(lambda (,var) ,@body)))
 
 ;;; the service loop

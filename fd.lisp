@@ -13,6 +13,10 @@
   callback
   wsi)
 
+(defmethod silence-lws-object ((watch fd-watch) context)
+  (when (eq context (fd-watch-context watch))
+    (setf (fd-watch-callback watch) (constantly nil))))
+
 (define-lws-function watch-fd (context fd callback)
   "Call CALLBACK (no arguments) whenever FD is readable.  lws takes
 ownership of FD and closes it when the watch is removed; pass a dup.

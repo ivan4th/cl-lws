@@ -51,6 +51,12 @@ tx_packet_size), so that a body chunk usually goes out in one send.")
 (defvar *http-servers* (make-hash-table)
   "Maps vhost pointer address -> http-server.  Event loop thread only.")
 
+(defmethod silence-lws-object ((server http-server) context)
+  (when (eq context (http-server-context server))
+    ;; no request comes while the context is destroyed; this makes
+    ;; sure that nothing reaches the handler
+    (setf (http-server-handler server) (constantly nil))))
+
 (defstruct (http-request (:constructor %make-http-request (context server wsi)))
   id
   context

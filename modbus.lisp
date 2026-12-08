@@ -124,6 +124,10 @@ is an (unsigned-byte 16) array of the written register values (coils: one
       (setf (aref result i) (cffi:mem-aref values :uint16 i)))
     result))
 
+(defmethod silence-lws-object ((slave modbus-slave) context)
+  (when (eq context (modbus-slave-context slave))
+    (setf (modbus-slave-handler slave) *silent-handler*)))
+
 (defmethod %modbus-drain-events ((slave modbus-slave))
   (let ((engine (modbus-slave-engine-ptr slave)))
     (cffi:with-foreign-object (out :pointer)
@@ -395,6 +399,10 @@ EXCEPTION set) or :unit-timeout.")
    (context :initarg :context :reader modbus-master-context)
    (engine-ptr :initform nil :accessor modbus-master-engine-ptr)
    (handler :initarg :handler :accessor modbus-master-handler)))
+
+(defmethod silence-lws-object ((master modbus-master) context)
+  (when (eq context (modbus-master-context master))
+    (setf (modbus-master-handler master) *silent-handler*)))
 
 (defmethod %modbus-drain-events ((master modbus-master))
   (let ((engine (modbus-master-engine-ptr master)))
