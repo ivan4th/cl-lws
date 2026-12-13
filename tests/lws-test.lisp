@@ -79,7 +79,9 @@ STOP-CONTEXT; error out if the test timeout is hit first."
 
 ;;; raw tcp loopback echo
 
-(defclass echo-server () ((closed-count :initform 0 :accessor closed-count)))
+(defclass echo-server ()
+  ((closed-count :initform 0 :accessor closed-count)
+   (on-close :initarg :on-close :initform nil :reader echo-server-on-close)))
 
 (defmethod on-raw-accept ((handler echo-server) listener conn)
   (declare (ignore listener conn))
@@ -90,16 +92,18 @@ STOP-CONTEXT; error out if the test timeout is hit first."
 
 (defmethod on-raw-closed ((handler echo-server) conn)
   (declare (ignore conn))
-  (incf (closed-count handler)))
+  (incf (closed-count handler))
+  (when (echo-server-on-close handler)
+    (funcall (echo-server-on-close handler))))
 
 (defclass echo-client ()
-  ((context :initarg :context :reader echo-client-context)
-   (payload :initarg :payload :reader echo-client-payload)
+  ((payload :initarg :payload :reader echo-client-payload)
    (received :initform (make-array 0 :element-type '(unsigned-byte 8)
                                      :adjustable t :fill-pointer t)
              :reader echo-client-received)
    (connected-p :initform nil :accessor echo-client-connected-p)
-   (closed-p :initform nil :accessor echo-client-closed-p)))
+   (closed-p :initform nil :accessor echo-client-closed-p)
+   (on-close :initarg :on-close :initform nil :reader echo-client-on-close)))
 
 (defmethod on-raw-connected ((handler echo-client) conn)
   (setf (echo-client-connected-p handler) t)
@@ -119,19 +123,27 @@ STOP-CONTEXT; error out if the test timeout is hit first."
 (defmethod on-raw-closed ((handler echo-client) conn)
   (declare (ignore conn))
   (setf (echo-client-closed-p handler) t)
-  (stop-context (echo-client-context handler)))
+  (when (echo-client-on-close handler)
+    (funcall (echo-client-on-close handler))))
 
 (defun run-echo-test (payload)
-  (let ((server (make-instance 'echo-server))
+  (let ((server nil)
         (client nil))
     (call-with-test-context
      #'(lambda (context)
-         (let ((listener (raw-listen context 0 server :iface "127.0.0.1")))
-           (is (plusp (raw-listener-port listener)))
-           (setf client (make-instance 'echo-client
-                                       :context context :payload payload))
-           (raw-connect context "127.0.0.1" (raw-listener-port listener)
-                        client))))
+         (flet ((maybe-stop ()
+                  (when (and client
+                             (echo-client-closed-p client)
+                             (plusp (closed-count server)))
+                    (stop-context context))))
+           (setf server (make-instance 'echo-server :on-close #'maybe-stop))
+           (let ((listener (raw-listen context 0 server :iface "127.0.0.1")))
+             (is (plusp (raw-listener-port listener)))
+             (setf client (make-instance 'echo-client
+                                         :payload payload
+                                         :on-close #'maybe-stop))
+             (raw-connect context "127.0.0.1" (raw-listener-port listener)
+                          client)))))
     (is (echo-client-connected-p client))
     (is (echo-client-closed-p client))
     (is (equalp payload (coerce (echo-client-received client)
